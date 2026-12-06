@@ -36,6 +36,14 @@ type error =
       (** A train/validation ratio was not strictly between 0 and 1. *)
   | Unknown_chars of char list
       (** The text uses these characters, which are not in the vocabulary. *)
+  | Non_ascii of {
+      line : int;
+      column : int;
+      found : string;
+    }
+      (** The text has a character at [line] and [column] (both counted from 1,
+          with columns counted in characters) that {!to_ascii} cannot convert.
+          [found] describes it, for example ["\"中\" (U+4E2D)"]. *)
 
 val error_to_string : error -> string
 (** [error_to_string e] is a one-line message describing [e], suitable for
@@ -48,10 +56,28 @@ val normalize : string -> string
     Windows ["\r\n"] or old-Mac ["\r"] line ending replaced by ["\n"]. This
     makes a file give the same characters on every operating system. *)
 
+val to_ascii : string -> (string, error) result
+(** [to_ascii s] is [Ok a], where [a] is the UTF-8 text [s] with every non-ASCII
+    character replaced by an ASCII equivalent:
+    - curly single quotes and primes become ['\''], and curly double quotes,
+      guillemets and double primes become ['"'];
+    - hyphens and en dashes become ["-"], em dashes become ["--"], and an
+      ellipsis becomes ["..."];
+    - a no-break space becomes [" "], and zero-width characters are removed;
+    - accented Latin letters lose their accents (["é"] becomes ["e"], ["Æ"]
+      becomes ["AE"], ["ß"] becomes ["ss"]), and ["×"] and ["÷"] become ["x"]
+      and ["/"].
+
+    ASCII characters are kept unchanged, so [to_ascii s = Ok s] if [s] is
+    already ASCII. Returns [Error (Non_ascii _)] for the first character that
+    has no replacement, or for bytes that are not valid UTF-8. *)
+
 val read_file : string -> (string, error) result
-(** [read_file path] is [Ok text], where [text] is the normalized contents of
-    the file at [path]. It is [Error] if the file is missing, is a directory, or
-    cannot be read. An empty file gives [Ok ""]. *)
+(** [read_file path] is [Ok text], where [text] is the contents of the file at
+    [path], normalized (see {!normalize}) and then converted to ASCII (see
+    {!to_ascii}). It is [Error] if the file is missing, is a directory, cannot
+    be read, or has a character {!to_ascii} cannot convert. An empty file gives
+    [Ok ""]. *)
 
 (** {1 Corpora} *)
 
@@ -70,8 +96,9 @@ val of_string_with_vocab : Vocab.t -> string -> (t, error) result
     [Error (Unknown_chars cs)] if [text] uses characters not in [v]. *)
 
 val load : string -> (t, error) result
-(** [load path] reads and normalizes the file at [path] (see {!read_file}) and
-    builds a corpus from it (see {!of_string}). *)
+(** [load path] reads, normalizes and converts the file at [path] to ASCII (see
+    {!read_file}) and builds a corpus from it (see {!of_string}). The text of
+    the result is always ASCII. *)
 
 val text : t -> string
 (** [text c] is the text of [c]. *)
@@ -107,6 +134,46 @@ val summary : t -> string
 (** [summary c] is a short multi-line report of the number of characters, the
     vocabulary size, and the vocabulary itself. *)
 
+(** {1 Statistics} *)
+
+val char_counts : t -> int array
+(** [char_counts c] is an array of length [Vocab.size (vocab c)] whose element
+    [i] is the number of times id [i] occurs in [c]. The counts add up to
+    [length c]. A count can be 0 in a part made by {!split}, because the part
+    keeps the full vocabulary. *)
+
+type stats = {
+  characters : int;  (** Number of characters: [length c]. *)
+  lines : int;
+      (** Number of lines. Each ['\n'] ends a line, and text after the last
+          ['\n'] counts as one more line. *)
+  words : int;
+      (** Number of words: maximal runs of characters that are not spaces, tabs,
+          or line breaks. *)
+  vocab_size : int;  (** [Vocab.size (vocab c)]. *)
+  frequencies : (char * int) list;
+      (** Every vocabulary character with its count, most frequent first. Ties
+          are in id order. *)
+  entropy : float;
+      (** The unigram entropy of the text in nats per character:
+          [-. sum p_i *. log p_i] over the characters, where [p_i] is the share
+          of the text that is character [i]. It is the average loss of a model
+          that always predicts the character frequencies, so a context-based
+          model should do better than it. *)
+  uniform_loss : float;
+      (** [log (float vocab_size)]: the average loss of a model that gives every
+          character the same probability. [entropy <= uniform_loss]. *)
+}
+(** Statistics about a corpus. *)
+
+val stats : t -> stats
+(** [stats c] is the statistics of [c]. *)
+
+val stats_to_string : ?top:int -> stats -> string
+(** [stats_to_string ~top s] is a multi-line report of [s] that lists the [top]
+    most frequent characters with their percentage of the text. [top] defaults
+    to 10. Raises [Invalid_argument] if [top < 0]. *)
+
 (** {1 Training examples}
 
     A training example pairs a fixed-length window of ids with the id that comes
@@ -136,3 +203,41 @@ val examples_seq : t -> context:int -> (example Seq.t, error) result
 
 val examples : t -> context:int -> (example list, error) result
 (** [examples c ~context] is the same as {!examples_seq} but as a list. *)
+
+(** {1 Start-of-text padding}
+
+    Without padding, a model with context [k] never sees how a text begins, and
+    it cannot generate from a prompt shorter than [k] characters. Padding fixes
+    both by putting [k] copies of {!pad_char} (a newline) in front of the text.
+    The first examples then have contexts made only of newlines, which the model
+    learns to treat as "start of text". A newline is used, not a new special id,
+    so models work with padded corpora without any changes. It also matches what
+    a newline already means in text: whatever comes next starts a new line or
+    paragraph.
+
+    {[
+      let* padded = Corpus.pad_start corpus ~context:3 in
+      let* model = Ngram.fit padded ~context:3 in
+      let* prompt = Corpus.pad_prompt padded ~context:3 "" in
+      (* prompt is three newline ids: generate from the start of a text *)
+    ]} *)
+
+val pad_char : char
+(** [pad_char] is ['\n'], the character used for padding. *)
+
+val pad_start : t -> context:int -> (t, error) result
+(** [pad_start c ~context] is the corpus of [context] copies of {!pad_char}
+    followed by [text c]. Its vocabulary is the characters of that text, so it
+    includes {!pad_char}. If {!pad_char} is not in [vocab c], the ids of the
+    padded corpus differ from those of [c]: use the padded corpus for both
+    training and prompts. [pad_start c ~context:0] has the same text as [c].
+    Returns [Error (Invalid_context_length context)] if [context < 0]. *)
+
+val pad_prompt : t -> context:int -> string -> (int array, error) result
+(** [pad_prompt c ~context prompt] is the encoding of [prompt] using [vocab c],
+    with copies of the id of {!pad_char} added in front so that the result has
+    at least [context] ids. A prompt of [context] or more characters gets no
+    padding. Use it with a corpus from {!pad_start}. Returns
+    [Error (Invalid_context_length context)] if [context < 0], or
+    [Error (Unknown_chars cs)] if [prompt] uses characters not in [vocab c], or
+    if padding is needed and {!pad_char} is not in [vocab c]. *)

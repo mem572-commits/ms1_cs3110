@@ -4,4 +4,5 @@
  (deps
   (glob_files fixtures/*)
   %{project_root}/data/sample.txt
+  %{project_root}/data/alice.txt
   %{project_root}/bin/main.exe))
