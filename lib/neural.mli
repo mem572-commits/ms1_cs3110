@@ -11,7 +11,10 @@
       next id.
 
     Training uses stochastic gradient descent on the cross-entropy loss
-    [-. log p.(target)], one example at a time (see {!train_step}).
+    [-. log p.(target)], one example at a time (see {!train_step}). Since [x] is
+    one-hot, prediction and training only read and change the [context] columns
+    of [W] that the context selects, so one step costs about
+    [context * vocab_size] operations rather than [context * vocab_size ^ 2].
 
     The weights are updated in place: {!train_step} and {!train} change the
     model they are given. Everything else leaves the model unchanged.
@@ -92,6 +95,23 @@ val train :
     {!average_loss} on [exs] after each pass, so it has length [epochs]. Raises
     [Invalid_argument] if [epochs < 0] or [exs] is empty. *)
 
+val fit :
+  Corpus.t ->
+  context:int ->
+  learning_rate:float ->
+  epochs:int ->
+  seed:int ->
+  (t * float list, Corpus.error) result
+(** [fit c ~context ~learning_rate ~epochs ~seed] is [Ok (m, losses)], where [m]
+    is a model made by
+    [create ~vocab_size:(Vocab.size (Corpus.vocab c)) ~context ~seed] and then
+    trained with {!train} for [epochs] passes over [Corpus.examples c ~context],
+    and [losses] is what {!train} returned. It lets a caller build a neural
+    model the same way as with {!Ngram.fit}. Returns
+    [Error (Invalid_context_length context)] if [context < 0], or
+    [Error (Too_short _)] if [Corpus.length c <= context]. Raises
+    [Invalid_argument] if [epochs < 0]. *)
+
 (** {1 Generation} *)
 
 val sample_next : t -> Random.State.t -> int array -> int
@@ -106,3 +126,18 @@ val generate :
     far. The prompt itself is not included in the result. The same state gives
     the same output. Raises [Invalid_argument] if [length < 0], the prompt is
     shorter than [context_length m], or the prompt has an id out of range. *)
+
+(** {1 Saving and loading} *)
+
+val save : t -> Vocab.t -> string -> (unit, string) result
+(** [save m vocab path] writes [m] and [vocab] to the file [path] as text,
+    replacing the file if it exists. Weights are written exactly, so {!load}
+    gives back a model with the same predictions. Returns [Error msg] if the
+    file cannot be written. Raises [Invalid_argument] if
+    [Vocab.size vocab <> vocab_size m]. *)
+
+val load : string -> (t * Vocab.t, string) result
+(** [load path] is the model and vocabulary that {!save} wrote to [path].
+    Returns [Error msg] if the file cannot be read or was not written by
+    {!save}, for example because it is cut short or has the wrong number of
+    weights. *)
