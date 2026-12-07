@@ -37,7 +37,8 @@ let matrix_tests =
       assert_bool "all zero" (Array.for_all (Array.for_all (fun x -> x = 0.)) z)
     );
     ( "zeros negative size raises" >:: fun _ ->
-      raises_invalid (fun () -> Matrix.zeros (-1) 2) );
+      raises_invalid (fun () -> Matrix.zeros (-1) 2);
+      raises_invalid (fun () -> Matrix.zeros 2 (-1)) );
     ("cols of empty matrix" >:: fun _ -> assert_equal 0 (Matrix.cols [||]));
     ( "random stays in range and is reproducible" >:: fun _ ->
       let a = Matrix.random (Random.State.make [| 7 |]) 4 5 ~scale:0.5 in
@@ -45,13 +46,17 @@ let matrix_tests =
       assert_equal ~printer:print_mat a b;
       assert_bool "in range"
         (Array.for_all (Array.for_all (fun x -> x >= -0.5 && x <= 0.5)) a) );
+    ( "random negative scale raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Matrix.random (Random.State.make [| 7 |]) 2 2 ~scale:(-1.)) );
     ( "copy does not share rows" >:: fun _ ->
       let c = Matrix.copy m23 in
       c.(0).(0) <- 99.;
       assert_equal 1. m23.(0).(0) );
     ("one_hot" >:: fun _ -> assert_vec [| 0.; 0.; 1.; 0. |] (Matrix.one_hot 4 2));
     ( "one_hot out of range raises" >:: fun _ ->
-      raises_invalid (fun () -> Matrix.one_hot 3 3) );
+      raises_invalid (fun () -> Matrix.one_hot 3 3);
+      raises_invalid (fun () -> Matrix.one_hot 3 (-1)) );
     (* 1*4 + 2*5 + 3*6 = 32 *)
     ( "dot" >:: fun _ ->
       assert_equal ~printer:string_of_float 32.
@@ -134,6 +139,15 @@ let shape_tests =
     ( "of_params with wrong weight shape raises" >:: fun _ ->
       raises_invalid (fun () ->
           Neural.of_params ~context:1 ~weights:(Matrix.zeros 2 3)
+            ~bias:[| 0.; 0. |]);
+      raises_invalid (fun () ->
+          Neural.of_params ~context:1 ~weights:(Matrix.zeros 3 2)
+            ~bias:[| 0.; 0. |]) );
+    ( "of_params with an empty bias or negative context raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.of_params ~context:1 ~weights:[||] ~bias:[||]);
+      raises_invalid (fun () ->
+          Neural.of_params ~context:(-1) ~weights:(Matrix.zeros 2 2)
             ~bias:[| 0.; 0. |]) );
     ( "of_params copies its arrays" >:: fun _ ->
       let w = Matrix.zeros 2 2 in
@@ -156,7 +170,8 @@ let shape_tests =
       raises_invalid (fun () -> Neural.input_of_context m [| 1 |]) );
     ( "input_of_context bad id raises" >:: fun _ ->
       let m = Neural.create ~vocab_size:3 ~context:2 ~seed:1 in
-      raises_invalid (fun () -> Neural.input_of_context m [| 1; 3 |]) );
+      raises_invalid (fun () -> Neural.input_of_context m [| 1; 3 |]);
+      raises_invalid (fun () -> Neural.input_of_context m [| 1; -1 |]) );
     ( "context 0 predicts from the bias alone" >:: fun _ ->
       let m =
         Neural.of_params ~context:0 ~weights:[| [||]; [||] |]
@@ -288,6 +303,10 @@ let learning_tests =
       let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
       raises_invalid (fun () -> Neural.train m ~learning_rate:0.5 ~epochs:1 [])
     );
+    ( "train with negative epochs raises" >:: fun _ ->
+      let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
+      raises_invalid (fun () ->
+          Neural.train m ~learning_rate:0.5 ~epochs:(-1) (abc_examples ())) );
   ]
 
 (* ---------- Neural: generation ---------- *)
@@ -325,6 +344,12 @@ let generation_tests =
           Neural.generate m
             (Random.State.make [| 1 |])
             ~prompt:[| 0 |] ~length:5) );
+    ( "generate with a negative length raises" >:: fun _ ->
+      let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
+      raises_invalid (fun () ->
+          Neural.generate m
+            (Random.State.make [| 1 |])
+            ~prompt:[| 0; 1 |] ~length:(-1)) );
     (* a model that is sure the next id is 1 must always sample 1 *)
     ( "sample_next follows a certain prediction" >:: fun _ ->
       let m =

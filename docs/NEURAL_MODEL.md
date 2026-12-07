@@ -15,7 +15,8 @@ short version.
 | `Matrix`: vector and matrix operations | Implemented and tested |
 | `Neural`: one-layer model, training, generation | Implemented and tested |
 | `bench/neural_bench.ml`: speed and training investigation | Implemented, results below |
-| Hidden-layer model, save/load, CLI integration | Proposed for MS3 (see the end of this page) |
+| CLI integration (`-model neural`) | Implemented and tested |
+| Hidden-layer model, save/load | Proposed for MS3 (see the end of this page) |
 
 ## The two modules
 
@@ -71,7 +72,9 @@ unigram model.
   and the same `Random.State` gives the same generated text.
 - **`generate` returns only the new ids**, not the prompt.
 
-## How the CLI should call it (for Alejandro)
+## How the CLI calls it
+
+This is a simplified version of `bin/main.ml`:
 
 ```ocaml
 open Ocamlgpt
@@ -135,25 +138,33 @@ What we learned:
 
 ## Validation
 
-### Done (all pass: `dune test`, file `test/test_neural.ml`, 52 tests)
+### Done (all pass: `dune test`, file `test/test_neural.ml`, 56 tests)
 
 The expected values were worked out by hand and are written as comments
 next to each test.
 
 | Area | What is checked | Why |
 |------|-----------------|-----|
-| Matrix (22 tests + 1 property) | `dot`, `mat_vec` (2×3), `mat_mul` (2×2) against hand results; size mismatches raise; `softmax [0; ln 3] = [1/4; 3/4]`; `softmax [1000; 1000]` does not overflow; ties in `argmax`; a property (300 random vectors) that softmax is positive and sums to 1 | An indexing or overflow mistake here would break every model |
-| Model shape and input (10) | Sizes from `create`, seeding, copies not shared, one-hot layout, bad context or id raises, context 0 | A wrong layout would silently mix up context positions |
+| Matrix (23 tests + 1 property) | `dot`, `mat_vec` (2×3), `mat_mul` (2×2) against hand results; size mismatches raise; `softmax [0; ln 3] = [1/4; 3/4]`; `softmax [1000; 1000]` does not overflow; ties in `argmax`; a property (300 random vectors) that softmax is positive and sums to 1 | An indexing or overflow mistake here would break every model |
+| Model shape and input (11) | Sizes from `create`, seeding, copies not shared, one-hot layout, bad context or id raises, context 0 | A wrong layout would silently mix up context positions |
 | Exact predictions (8) | Hand-set weights give `p = [1/4; 3/4]` and loss `ln(4/3)`; a new model's loss is about `ln V` | Checks the forward pass without trusting training |
 | Gradient check (1) | For every weight and bias, the update from `train_step` matches a central finite difference of the loss to within 1e-6 | Catches sign and index mistakes in the hand-derived gradient |
-| Learning (4) | On `abcabcabd` with context 2, after training, p(c\|ab) ≈ 2/3 and p(d\|ab) ≈ 1/3 (within 0.1), and p(a\|bc) > 0.9; loss decreases; 0 epochs changes nothing | The right answers come from counting the text by hand, independent of the code |
-| Generation (5) | Output length, ids in range, same seed gives the same output, short prompt raises, a certain prediction is always sampled | Generation must never produce an invalid id |
+| Learning (5) | On `abcabcabd` with context 2, after training, p(c\|ab) ≈ 2/3 and p(d\|ab) ≈ 1/3 (within 0.1), and p(a\|bc) > 0.9; loss decreases; 0 epochs changes nothing; negative epochs raise | The right answers come from counting the text by hand, independent of the code |
+| Generation (6) | Output length, ids in range, same seed gives the same output, short prompt or negative length raises, a certain prediction is always sampled | Generation must never produce an invalid id |
 | Integration (1) | `Corpus.load` → `Corpus.examples` → `Neural.train` → `Neural.generate` → `Vocab.decode` gives text using only corpus characters | Shows the components connect |
 
 Manual checks done with `bench/neural_bench.exe`: the normal run (results
 above); `-- nope.txt` prints `Error: File not found: nope.txt` and exits 1;
 `-- test/fixtures/empty.txt` prints `Error: The training text is empty.`
 and exits 1.
+
+The CLI is tested in `test/test_cli.ml`: `-model neural` learns
+`abcabcabc`, prints one loss line per epoch, and gives a clear message for a
+prompt shorter than the context.
+
+Bisect coverage was checked on `lib/matrix.ml` and `lib/neural.ml`, and tests
+were added for the branches it showed were missing. The points still not
+covered are the ones after `invalid_arg`, which never returns.
 
 ### Planned (not yet checked)
 
@@ -166,11 +177,6 @@ and exits 1.
 - **Save/load.** Check that saving and then loading a model gives identical
   `predict` output on every context of a test corpus, and that loading a
   file with the wrong vocabulary is rejected.
-- **CLI.** Manual check that choosing the neural model prints falling loss
-  and generated text, and that a prompt shorter than the context gives a
-  clear message instead of an exception.
-- **Coverage.** Run Bisect (`bisect_ppx` is installed) on `lib/matrix.ml`
-  and `lib/neural.ml`, and add tests for any branch the suite never reaches.
 
 ## Proposed for MS3 (not implemented)
 

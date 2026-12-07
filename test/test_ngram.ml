@@ -94,13 +94,63 @@ let predict_tests =
       assert_equal ~printer:print_floats ~cmp:floats_close
         [| 0.; 0.; 0.5; 0.5 |]
         (Ngram.predict m2 [| 0; 1 |]) );
-    ( "uniform prediction for unseen context" >:: fun _ ->
-      let p = Ngram.predict m2 [| 1; 3 |] in
-      assert_bool "uniform" (Array.for_all (fun x -> x = 0.25) p) );
+    ( "unseen context uses the shorter context" >:: fun _ ->
+      (* da never appeared, but a did (followed by b) *)
+      assert_equal ~printer:print_floats ~cmp:floats_close
+        [| 1. /. 12.; 0.75; 1. /. 12.; 1. /. 12. |]
+        (Ngram.predict m2 [| 3; 0 |]) );
+    ( "unseen context whose last id is also unseen" >:: fun _ ->
+      (* Neither bd nor d was ever followed by anything, so only length 0 is
+         left, where every id has the same count. *)
+      assert_equal ~printer:print_floats ~cmp:floats_close
+        [| 0.25; 0.25; 0.25; 0.25 |]
+        (Ngram.predict m2 [| 1; 3 |]) );
     ( "context 0 gives unigram frequencies" >:: fun _ ->
       assert_equal ~printer:print_floats ~cmp:floats_close
         [| 1. /. 3.; 1. /. 3.; 1. /. 6.; 1. /. 6. |]
         (Ngram.predict m0 [||]) );
+  ]
+
+(* ---------- Interpolation and loss ---------- *)
+
+(* The context 2 examples of "abcabd" are ab -> c, bc -> a, ca -> b, ab -> d.
+   After ab:
+   - length 2 (ab) gives [0; 0; 1/2; 1/2]
+   - length 1 (b) gives [0; 0; 1/2; 1/2]
+   - length 0 has each id once, plus 1 for smoothing: [1/4; 1/4; 1/4; 1/4]
+   With weights 1, 2, 4 for lengths 0, 1, 2, c gets
+   (1/4 + 2/2 + 4/2) / 7 = 13/28 and a gets (1/4) / 7 = 1/28. *)
+let lambdas = [| 1.; 2.; 4. |]
+let ab_to_c = { Corpus.context = [| 0; 1 |]; target = 2 }
+let ab_to_a = { Corpus.context = [| 0; 1 |]; target = 0 }
+
+let interpolation_tests =
+  let after_ab = [| 1. /. 28.; 1. /. 28.; 13. /. 28.; 13. /. 28. |] in
+  let loss exs = Ngram.average_loss m2 ~lambdas exs in
+  let assert_float expected actual =
+    assert_equal ~printer:string_of_float
+      ~cmp:(fun x y -> Float.abs (x -. y) < 1e-9)
+      expected actual
+  in
+  [
+    ( "blends every context length" >:: fun _ ->
+      assert_equal ~printer:print_floats ~cmp:floats_close after_ab
+        (Ngram.predict_interpolated m2 ~lambdas [| 0; 1 |]) );
+    ( "only the ratios of the weights matter" >:: fun _ ->
+      assert_equal ~printer:print_floats ~cmp:floats_close after_ab
+        (Ngram.predict_interpolated m2 ~lambdas:[| 10.; 20.; 40. |] [| 0; 1 |])
+    );
+    ( "default weights double with each length" >:: fun _ ->
+      assert_equal ~printer:print_floats ~cmp:floats_close [| 0.25; 0.5; 1. |]
+        (Ngram.default_lambdas m2) );
+    ( "loss of one example" >:: fun _ ->
+      assert_float (log (28. /. 13.)) (loss [ ab_to_c ]) );
+    ( "loss is finite for a target that never followed the context" >:: fun _ ->
+      assert_float (log 28.) (loss [ ab_to_a ]) );
+    ( "loss is the mean over the examples" >:: fun _ ->
+      assert_float
+        ((log (28. /. 13.) +. log 28.) /. 2.)
+        (loss [ ab_to_c; ab_to_a ]) );
   ]
 
 (* ---------- Sampling ---------- *)
@@ -194,6 +244,22 @@ let property_tests =
                   in
                   Float.abs (sum -. 1.) < 1e-9)
                 (get_ok (Corpus.examples c ~context:k))));
+      QCheck.Test.make
+        ~name:"predict_interpolated sums to 1 and is positive on any context"
+        ~count:300
+        QCheck.(triple nonempty_text (int_bound 4) (int_bound 1000))
+        (fun (s, k, seed) ->
+          with_model (s, k) (fun _ k m ->
+              let st = Random.State.make [| seed |] in
+              let ctx =
+                Array.init k (fun _ -> Random.State.int st (Ngram.vocab_size m))
+              in
+              let p =
+                Ngram.predict_interpolated m ~lambdas:(Ngram.default_lambdas m)
+                  ctx
+              in
+              Float.abs (Array.fold_left ( +. ) 0. p -. 1.) < 1e-9
+              && Array.for_all (fun x -> x > 0.) p));
       QCheck.Test.make ~name:"counts add up to the number of examples"
         ~count:300
         QCheck.(pair nonempty_text (int_bound 4))
@@ -252,6 +318,18 @@ let error_tests =
       raises_invalid_arg (fun () -> Ngram.predict m2 [| 0 |]) );
     ( "predict raises invalid arg for a context that is too long" >:: fun _ ->
       raises_invalid_arg (fun () -> Ngram.predict m2 [| 0; 1; 2 |]) );
+    ( "predict_interpolated raises invalid arg for a bad context or weights"
+    >:: fun _ ->
+      let bad lambdas ctx =
+        raises_invalid_arg (fun () ->
+            Ngram.predict_interpolated m2 ~lambdas ctx)
+      in
+      bad lambdas [| 0 |];
+      bad [| 1.; 2. |] [| 0; 1 |];
+      bad [| 0.; 1.; 1. |] [| 0; 1 |];
+      bad [| 1.; -1.; 1. |] [| 0; 1 |] );
+    ( "average_loss raises invalid arg for no examples" >:: fun _ ->
+      raises_invalid_arg (fun () -> Ngram.average_loss m2 ~lambdas []) );
     ( "generate raises invalid arg if prompt is shorter than the context"
     >:: fun _ ->
       raises_invalid_arg (fun () ->
@@ -273,6 +351,7 @@ let () =
            "fit" >::: fit_tests;
            "counts" >::: count_tests;
            "predict" >::: predict_tests;
+           "interpolation" >::: interpolation_tests;
            "sample_next" >::: sample_next_tests;
            "generate" >::: generate_tests;
            "properties" >::: property_tests;

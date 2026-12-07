@@ -75,11 +75,11 @@ dune test
 prints a line of dots and a summary for each, all ending in `OK`:
 
 ```
-Ran: 17 tests in: ... seconds.      (test_cli: the ocamlgpt program end to end)
+Ran: 32 tests in: ... seconds.      (test_cli: the ocamlgpt program end to end)
 OK
-Ran: 37 tests in: ... seconds.      (test_ngram: the n-gram model)
+Ran: 47 tests in: ... seconds.      (test_ngram: the n-gram model)
 OK
-Ran: 52 tests in: ... seconds.      (test_neural: matrices and the neural model)
+Ran: 56 tests in: ... seconds.      (test_neural: matrices and the neural model)
 OK
 Ran: 116 tests in: ... seconds.     (test_ocamlgpt: text processing)
 OK
@@ -130,6 +130,20 @@ Alice could see how the Dodo
 said, just sugar my hair."
 ```
 
+**Use the neural model.** This prints the loss after each epoch, then the
+generated text. It takes about a minute:
+
+```bash
+dune exec ocamlgpt -- data/alice.txt -model neural -prompt "Alice "
+```
+
+**Type your own prompts.** The model trains once, then continues each prompt
+you type. Press Ctrl-D to quit:
+
+```bash
+dune exec ocamlgpt -- data/alice.txt -k 5 -interactive
+```
+
 **See an error message.** Bad input gives a one-line error and exit code 1,
 not a crash:
 
@@ -158,6 +172,13 @@ text and prints its loss and some generated text:
 
 ```bash
 dune exec bench/neural_bench.exe
+```
+
+The n-gram evaluation prints the validation loss on `data/alice.txt` for each
+context length:
+
+```bash
+dune exec bench/ngram_eval.exe
 ```
 
 Test coverage (needs `bisect_ppx` from step 3) writes an HTML report to
