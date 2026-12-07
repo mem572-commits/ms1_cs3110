@@ -1,20 +1,27 @@
-(* MS2 investigation for the neural model.
+(* Experiments for the neural model.
 
-   Part 1 times Matrix.mat_mul on square matrices of a few sizes, to see whether
-   plain OCaml arrays are fast enough for training.
+   Part 1 times Matrix.mat_mul on square matrices of a few sizes. This was the
+   MS2 question of whether plain OCaml arrays are fast enough for training.
 
-   Part 2 trains Neural on a text file (data/sample.txt by default), printing
-   the training and validation loss as it goes, then generates text from the
-   trained model.
+   Part 2 splits a text file (data/alice.txt by default) into 90% training and
+   10% validation text. For context lengths 1 to 4 it trains the neural model on
+   the training part and reports: - the average loss on both parts, to compare
+   with two baselines: a uniform guess (ln V) and always predicting the
+   character frequencies (the unigram entropy of the training part); -
+   validation accuracy (how often the most likely next character is the right
+   one) for the neural model and for the n-gram model fitted on the same text.
+   Accuracy is used to compare the two because the n-gram model gives
+   probability 0 to pairs it never saw, so its average loss can be infinite; -
+   the time per epoch. Finally it generates text from the context-3 model.
 
-   Run from the repository root: dune exec bench/neural_bench.exe dune exec
-   bench/neural_bench.exe -- path/to/file.txt *)
+   Run from the repository root: {v dune exec bench/neural_bench.exe dune exec
+   bench/neural_bench.exe -- path/to/file.txt v} *)
 
 open Ocamlgpt
 
-let context = 3
-let epochs = 100
-let learning_rate = 0.5
+let contexts = [ 1; 2; 3; 4 ]
+let epochs = 5
+let learning_rate = 0.05
 let seed = 3110
 
 (* ---------- Part 1: matrix multiplication ---------- *)
@@ -46,40 +53,57 @@ let get = function
   | Ok x -> x
   | Error e -> fail e
 
+(* [accuracy predict exs] is the fraction of [exs] whose target is the most
+   likely id under [predict]. *)
+let accuracy predict exs =
+  let right =
+    List.length
+      (List.filter
+         (fun { Corpus.context; target } ->
+           Matrix.argmax (predict context) = target)
+         exs)
+  in
+  Float.of_int right /. Float.of_int (List.length exs)
+
+(* [run_context train_part valid_part k] trains a context-[k] model, prints one
+   row of the results table, and returns the model. *)
+let run_context train_part valid_part k =
+  let valid_exs = get (Corpus.examples valid_part ~context:k) in
+  let (model, losses), secs =
+    time (fun () ->
+        get (Neural.fit train_part ~context:k ~learning_rate ~epochs ~seed))
+  in
+  let ngram = get (Ngram.fit train_part ~context:k) in
+  Printf.printf "%3d | %10.3f | %10.3f | %8.1f%% | %8.1f%% | %7.2f s\n" k
+    (List.nth losses (epochs - 1))
+    (Neural.average_loss model valid_exs)
+    (100. *. accuracy (Neural.predict model) valid_exs)
+    (100. *. accuracy (Ngram.predict ngram) valid_exs)
+    (secs /. Float.of_int epochs);
+  model
+
 let train_on path corpus =
   Printf.printf "== Training on %s ==\n" path;
   print_endline (Corpus.summary corpus);
   let train_part, valid_part = get (Corpus.split corpus ~train_ratio:0.9) in
-  let train_exs = get (Corpus.examples train_part ~context) in
-  let valid_exs = get (Corpus.examples valid_part ~context) in
-  let vocab = Corpus.vocab corpus in
-  let v = Vocab.size vocab in
+  let stats = Corpus.stats train_part in
   Printf.printf
-    "Context %d, %d training and %d validation examples, learning rate %g\n"
-    context (List.length train_exs) (List.length valid_exs) learning_rate;
-  Printf.printf "Loss of a uniform guess: ln %d = %.3f\n\n" v
-    (log (Float.of_int v));
-  let model = Neural.create ~vocab_size:v ~context ~seed in
-  let report epoch =
-    Printf.printf "epoch %3d: train loss %.3f, validation loss %.3f\n" epoch
-      (Neural.average_loss model train_exs)
-      (Neural.average_loss model valid_exs)
-  in
-  report 0;
-  let _, secs =
-    time (fun () ->
-        for epoch = 1 to epochs do
-          ignore (Neural.train model ~learning_rate ~epochs:1 train_exs);
-          if epoch mod 10 = 0 then report epoch
-        done)
-  in
-  Printf.printf "\n%d epochs took %.3f s (%.5f s per epoch)\n\n" epochs secs
-    (secs /. Float.of_int epochs);
-  let prompt = Array.sub (Corpus.ids corpus) 0 context in
+    "%d training and %d validation characters; %d epochs, learning rate %g\n"
+    (Corpus.length train_part) (Corpus.length valid_part) epochs learning_rate;
+  Printf.printf
+    "Baselines: uniform guess ln %d = %.3f, unigram entropy %.3f\n\n"
+    stats.vocab_size stats.uniform_loss stats.entropy;
+  print_endline
+    "  k | train loss | valid loss | neural acc | n-gram acc | time/epoch";
+  let models = List.map (run_context train_part valid_part) contexts in
+  let model = List.nth models 2 in
+  let vocab = Corpus.vocab corpus in
+  let prompt = Array.sub (Corpus.ids corpus) 0 (Neural.context_length model) in
   let generated =
     Neural.generate model (Random.State.make [| seed |]) ~prompt ~length:200
   in
-  Printf.printf "== 200 generated characters after %S ==\n%s%s\n"
+  Printf.printf
+    "\n== 200 characters from the context-3 model after %S ==\n%s%s\n"
     (Vocab.decode vocab prompt)
     (Vocab.decode vocab prompt)
     (Vocab.decode vocab generated)
@@ -87,7 +111,7 @@ let train_on path corpus =
 let () =
   let path =
     match Sys.argv with
-    | [| _ |] -> "data/sample.txt"
+    | [| _ |] -> "data/alice.txt"
     | [| _; p |] -> p
     | _ ->
         prerr_endline "usage: neural_bench [training-file]";
