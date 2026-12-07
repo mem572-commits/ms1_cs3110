@@ -1,2 +1,4 @@
 (library
- (name ocamlgpt))
+ (name ocamlgpt)
+ (instrumentation
+  (backend bisect_ppx)))
