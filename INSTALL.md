@@ -236,9 +236,9 @@ These instructions were followed from a fresh clone and a fresh opam switch.
 
 | | Author's check | Teammate check |
 |---|---|---|
-| Name | Matt Zhu (hz754), the author | |
-| Operating system | Windows 11, WSL2 Ubuntu 26.04 LTS | |
-| OCaml version | 5.3.0 | |
-| Date | 2026-12-06 | |
-| Result | All steps worked as written | |
-| Changes made to these instructions | None | |
+| Name | Matt Zhu (hz754), the author | Nicholas Arana (nea43), tester|
+| Operating system | Windows 11, WSL2 Ubuntu 26.04 LTS | macOS 26.6.2, Apple M1 (arm64) |
+| OCaml version | 5.3.0 | 5.3.0 |
+| Date | 2026-12-06 | 2026-12-06 |
+| Result | All steps worked as written | All steps worked |
+| Changes made to these instructions | None | None |
