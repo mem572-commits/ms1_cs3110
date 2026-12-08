@@ -171,7 +171,9 @@ context length weighs than the one before it:
 | 5 | 1.636 | **1.476** | 1.606 | 1.803 |
 | 6 | 1.586 | 1.497 | 1.730 | 2.024 |
 
-The best result is `k = 5` with the default weights.
+The best result is `k = 5` with the default weights. `docs/NEURAL_MODEL.md`
+compares these losses with the neural model's: the n-gram model is better at
+`k = 2` and above, and the neural model is slightly better at `k = 1`.
 
 ### Done (all pass: `dune test`, file `test/test_ngram.ml`, 47 tests)
 
@@ -189,12 +191,6 @@ The expected values were worked out by hand from the fixture strings
 | Generate (6) | Output length; length 0 gives `[||]`; the same seed gives the same output; ids in range; a long prompt uses only its last `k` ids; `k = 0` accepts an empty prompt | Generation must never produce an invalid id, and the sliding window must use the right ids |
 | Properties (4 × 300 random texts and `k`) | `predict` sums to 1 on every seen context; `predict_interpolated` sums to 1 and is never 0 on any context; the counts add up to `length - k`; `generate` gives in-range ids of the right length | Catches dropped or double-counted examples and corrupted keys across inputs no hand-written case covers |
 | Errors (11) | `fit` rejects a negative context; `count`, `predict`, `predict_interpolated`, `average_loss`, and `generate` raise `Invalid_argument` for each bad context, id, weight, example list, prompt, or length | Caller mistakes must fail loudly instead of returning a wrong answer |
-
-### Planned (not yet checked)
-
-- **Validation loss against `Neural`.** Compare `Ngram.average_loss` with
-  `Neural.average_loss` on the validation part of `data/alice.txt` for the
-  same `k`.
 
 ## Not implemented
 

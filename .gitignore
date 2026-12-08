@@ -13,3 +13,6 @@ bisect*.coverage
 .merlin
 .DS_Store
 *.swp
+
+# Saved neural models (from -save)
+*.model

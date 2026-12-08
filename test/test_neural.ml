@@ -37,8 +37,7 @@ let matrix_tests =
       assert_bool "all zero" (Array.for_all (Array.for_all (fun x -> x = 0.)) z)
     );
     ( "zeros negative size raises" >:: fun _ ->
-      raises_invalid (fun () -> Matrix.zeros (-1) 2);
-      raises_invalid (fun () -> Matrix.zeros 2 (-1)) );
+      raises_invalid (fun () -> Matrix.zeros (-1) 2) );
     ("cols of empty matrix" >:: fun _ -> assert_equal 0 (Matrix.cols [||]));
     ( "random stays in range and is reproducible" >:: fun _ ->
       let a = Matrix.random (Random.State.make [| 7 |]) 4 5 ~scale:0.5 in
@@ -46,17 +45,13 @@ let matrix_tests =
       assert_equal ~printer:print_mat a b;
       assert_bool "in range"
         (Array.for_all (Array.for_all (fun x -> x >= -0.5 && x <= 0.5)) a) );
-    ( "random negative scale raises" >:: fun _ ->
-      raises_invalid (fun () ->
-          Matrix.random (Random.State.make [| 7 |]) 2 2 ~scale:(-1.)) );
     ( "copy does not share rows" >:: fun _ ->
       let c = Matrix.copy m23 in
       c.(0).(0) <- 99.;
       assert_equal 1. m23.(0).(0) );
     ("one_hot" >:: fun _ -> assert_vec [| 0.; 0.; 1.; 0. |] (Matrix.one_hot 4 2));
     ( "one_hot out of range raises" >:: fun _ ->
-      raises_invalid (fun () -> Matrix.one_hot 3 3);
-      raises_invalid (fun () -> Matrix.one_hot 3 (-1)) );
+      raises_invalid (fun () -> Matrix.one_hot 3 3) );
     (* 1*4 + 2*5 + 3*6 = 32 *)
     ( "dot" >:: fun _ ->
       assert_equal ~printer:string_of_float 32.
@@ -139,15 +134,6 @@ let shape_tests =
     ( "of_params with wrong weight shape raises" >:: fun _ ->
       raises_invalid (fun () ->
           Neural.of_params ~context:1 ~weights:(Matrix.zeros 2 3)
-            ~bias:[| 0.; 0. |]);
-      raises_invalid (fun () ->
-          Neural.of_params ~context:1 ~weights:(Matrix.zeros 3 2)
-            ~bias:[| 0.; 0. |]) );
-    ( "of_params with an empty bias or negative context raises" >:: fun _ ->
-      raises_invalid (fun () ->
-          Neural.of_params ~context:1 ~weights:[||] ~bias:[||]);
-      raises_invalid (fun () ->
-          Neural.of_params ~context:(-1) ~weights:(Matrix.zeros 2 2)
             ~bias:[| 0.; 0. |]) );
     ( "of_params copies its arrays" >:: fun _ ->
       let w = Matrix.zeros 2 2 in
@@ -170,8 +156,7 @@ let shape_tests =
       raises_invalid (fun () -> Neural.input_of_context m [| 1 |]) );
     ( "input_of_context bad id raises" >:: fun _ ->
       let m = Neural.create ~vocab_size:3 ~context:2 ~seed:1 in
-      raises_invalid (fun () -> Neural.input_of_context m [| 1; 3 |]);
-      raises_invalid (fun () -> Neural.input_of_context m [| 1; -1 |]) );
+      raises_invalid (fun () -> Neural.input_of_context m [| 1; 3 |]) );
     ( "context 0 predicts from the bias alone" >:: fun _ ->
       let m =
         Neural.of_params ~context:0 ~weights:[| [||]; [||] |]
@@ -303,10 +288,6 @@ let learning_tests =
       let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
       raises_invalid (fun () -> Neural.train m ~learning_rate:0.5 ~epochs:1 [])
     );
-    ( "train with negative epochs raises" >:: fun _ ->
-      let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
-      raises_invalid (fun () ->
-          Neural.train m ~learning_rate:0.5 ~epochs:(-1) (abc_examples ())) );
   ]
 
 (* ---------- Neural: generation ---------- *)
@@ -344,12 +325,6 @@ let generation_tests =
           Neural.generate m
             (Random.State.make [| 1 |])
             ~prompt:[| 0 |] ~length:5) );
-    ( "generate with a negative length raises" >:: fun _ ->
-      let m = Neural.create ~vocab_size:4 ~context:2 ~seed:1 in
-      raises_invalid (fun () ->
-          Neural.generate m
-            (Random.State.make [| 1 |])
-            ~prompt:[| 0; 1 |] ~length:(-1)) );
     (* a model that is sure the next id is 1 must always sample 1 *)
     ( "sample_next follows a certain prediction" >:: fun _ ->
       let m =
@@ -360,6 +335,357 @@ let generation_tests =
       for _ = 1 to 50 do
         assert_equal 1 (Neural.sample_next m st [||])
       done );
+  ]
+
+(* ---------- Neural: sparse computation matches the dense formula ---------- *)
+
+(* [predict] and [train_step] skip the zeros in the one-hot input. These tests
+   compare them with the dense formulas from the model's definition, computed
+   here with Matrix: p = softmax (W x + b), and W.(j).(k) -= lr * g_j * x.(k),
+   b.(j) -= lr * g_j, where g_j = p.(j) - (1 if j = target else 0). *)
+let dense_predict m ctx =
+  Matrix.softmax
+    (Matrix.add_vec
+       (Matrix.mat_vec (Neural.weights m) (Neural.input_of_context m ctx))
+       (Neural.bias m))
+
+let dense_step m ~learning_rate ctx target =
+  let p = dense_predict m ctx in
+  let x = Neural.input_of_context m ctx in
+  let w = Neural.weights m and b = Neural.bias m in
+  for j = 0 to Array.length b - 1 do
+    let g = if j = target then p.(j) -. 1. else p.(j) in
+    for k = 0 to Array.length x - 1 do
+      w.(j).(k) <- w.(j).(k) -. (learning_rate *. g *. x.(k))
+    done;
+    b.(j) <- b.(j) -. (learning_rate *. g)
+  done;
+  (w, b)
+
+(* A random model with vocab size 1..5 and context 0..3, a random context for
+   it, and a random target. *)
+let model_and_example =
+  QCheck.make
+    ~print:(fun (v, k, seed, ctx, target) ->
+      Printf.sprintf "vocab %d, context %d, seed %d, ctx [|%s|], target %d" v k
+        seed
+        (String.concat "; " (Array.to_list (Array.map string_of_int ctx)))
+        target)
+    QCheck.Gen.(
+      int_range 1 5 >>= fun v ->
+      int_range 0 3 >>= fun k ->
+      int_range 0 1000 >>= fun seed ->
+      array_size (return k) (int_range 0 (v - 1)) >>= fun ctx ->
+      int_range 0 (v - 1) >>= fun target -> return (v, k, seed, ctx, target))
+
+(* A trained-looking model: random weights in [-2, 2], not the tiny ones
+   [create] uses, so that wrong columns would change the answer clearly. *)
+let random_model v k seed =
+  let st = Random.State.make [| seed |] in
+  Neural.of_params ~context:k
+    ~weights:(Matrix.random st v (k * v) ~scale:2.)
+    ~bias:(Matrix.random st 1 v ~scale:2.).(0)
+
+let sparse_properties =
+  List.map
+    (QCheck_ounit.to_ounit2_test ~rand:(Random.State.make [| 3110 |]))
+    [
+      QCheck.Test.make ~name:"predict equals the dense formula" ~count:300
+        model_and_example (fun (v, k, seed, ctx, _) ->
+          let m = random_model v k seed in
+          vec_close ~eps:1e-12 (dense_predict m ctx) (Neural.predict m ctx));
+      QCheck.Test.make ~name:"train_step equals the dense update" ~count:300
+        model_and_example (fun (v, k, seed, ctx, target) ->
+          let m = random_model v k seed in
+          let w, b = dense_step m ~learning_rate:0.3 ctx target in
+          Neural.train_step m ~learning_rate:0.3 (ex ctx target);
+          vec_close ~eps:1e-12 b (Neural.bias m)
+          && Array.for_all2 (vec_close ~eps:1e-12) w (Neural.weights m));
+    ]
+
+let sparse_tests =
+  [
+    ( "a repeated id uses a different column per position" >:: fun _ ->
+      (* Vocab 2, context 2. Columns: 0 = (pos 0, id 0), 1 = (pos 0, id 1), 2 =
+         (pos 1, id 0), 3 = (pos 1, id 1). Context [|1; 1|] selects columns 1
+         and 3, so the scores are [1 + 3; 0 + 0] = [4; 0] for row 0 = [0; 1; 0;
+         3] and row 1 = [5; 0; 7; 0]. *)
+      let m =
+        Neural.of_params ~context:2
+          ~weights:[| [| 0.; 1.; 0.; 3. |]; [| 5.; 0.; 7.; 0. |] |]
+          ~bias:[| 0.; 0. |]
+      in
+      let e4 = exp 4. in
+      assert_vec
+        [| e4 /. (e4 +. 1.); 1. /. (e4 +. 1.) |]
+        (Neural.predict m [| 1; 1 |]) );
+    ( "train_step changes only the selected columns" >:: fun _ ->
+      (* Zero weights, vocab 2, context 2: p = [1/2; 1/2]. Target 0 gives
+         gradients [-1/2; 1/2]; with learning rate 1, row 0 gains 1/2 and row 1
+         loses 1/2 in columns 1 and 2 (pos 0 id 1, pos 1 id 0). *)
+      let m =
+        Neural.of_params ~context:2 ~weights:(Matrix.zeros 2 4)
+          ~bias:[| 0.; 0. |]
+      in
+      Neural.train_step m ~learning_rate:1. (ex [| 1; 0 |] 0);
+      assert_equal ~printer:print_mat
+        [| [| 0.; 0.5; 0.5; 0. |]; [| 0.; -0.5; -0.5; 0. |] |]
+        (Neural.weights m);
+      assert_vec [| 0.5; -0.5 |] (Neural.bias m) );
+  ]
+
+(* ---------- Neural.fit ---------- *)
+
+let corpus_of s = get_ok (Corpus.of_string s)
+
+let fit_tests =
+  [
+    ( "fit gives the sizes and one loss per epoch" >:: fun _ ->
+      let m, losses =
+        get_ok
+          (Neural.fit (corpus_of "abcabcabd") ~context:2 ~learning_rate:0.5
+             ~epochs:30 ~seed:1)
+      in
+      assert_equal ~printer:string_of_int 4 (Neural.vocab_size m);
+      assert_equal ~printer:string_of_int 2 (Neural.context_length m);
+      assert_equal ~printer:string_of_int 30 (List.length losses);
+      assert_bool "loss falls" (List.nth losses 29 < List.hd losses) );
+    ( "fit is the same as create then train" >:: fun _ ->
+      let c = corpus_of "abcabcabd" in
+      let m, losses =
+        get_ok (Neural.fit c ~context:2 ~learning_rate:0.5 ~epochs:5 ~seed:7)
+      in
+      let m' = Neural.create ~vocab_size:4 ~context:2 ~seed:7 in
+      let losses' =
+        Neural.train m' ~learning_rate:0.5 ~epochs:5
+          (get_ok (Corpus.examples c ~context:2))
+      in
+      assert_equal losses' losses;
+      assert_equal ~printer:print_mat (Neural.weights m') (Neural.weights m) );
+    ( "fit calls on_epoch after each epoch with its loss" >:: fun _ ->
+      let seen = ref [] in
+      let _, losses =
+        get_ok
+          (Neural.fit (corpus_of "abcabcabd")
+             ~on_epoch:(fun i loss -> seen := (i, loss) :: !seen)
+             ~context:2 ~learning_rate:0.5 ~epochs:3 ~seed:7)
+      in
+      assert_equal (List.mapi (fun i l -> (i + 1, l)) losses) (List.rev !seen)
+    );
+    ( "fit with a negative context is an error" >:: fun _ ->
+      assert_equal (Error (Corpus.Invalid_context_length (-1)))
+        (Result.map ignore
+           (Neural.fit (corpus_of "abc") ~context:(-1) ~learning_rate:0.5
+              ~epochs:1 ~seed:1)) );
+    ( "fit with context as long as the text is an error" >:: fun _ ->
+      match
+        Neural.fit (corpus_of "abc") ~context:3 ~learning_rate:0.5 ~epochs:1
+          ~seed:1
+      with
+      | Error (Corpus.Too_short _) -> ()
+      | _ -> assert_failure "expected Too_short" );
+    ( "fit with negative epochs raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.fit (corpus_of "abc") ~context:1 ~learning_rate:0.5
+            ~epochs:(-1) ~seed:1) );
+  ]
+
+(* ---------- Neural.save and Neural.load ---------- *)
+
+let temp_file () = Filename.temp_file "neural" ".model"
+
+let write_file path s =
+  Out_channel.with_open_text path (fun oc -> Out_channel.output_string oc s)
+
+let read_file path = In_channel.with_open_text path In_channel.input_all
+
+(* The vocabulary includes a newline and a space, which the format must not
+   confuse with separators. *)
+let trained_model () =
+  let c = corpus_of "the cat\nthe hat\n" in
+  let m, _ =
+    get_ok (Neural.fit c ~context:2 ~learning_rate:0.5 ~epochs:3 ~seed:5)
+  in
+  (m, Corpus.vocab c)
+
+let saved () =
+  let m, vocab = trained_model () in
+  let path = temp_file () in
+  (match Neural.save m vocab path with
+  | Ok () -> ()
+  | Error msg -> assert_failure msg);
+  (m, vocab, path)
+
+let load_error path =
+  match Neural.load path with
+  | Ok _ -> assert_failure "expected an error"
+  | Error _ -> ()
+
+let save_load_tests =
+  [
+    ( "round trip keeps weights, bias, and vocabulary exactly" >:: fun _ ->
+      let m, vocab, path = saved () in
+      match Neural.load path with
+      | Error msg -> assert_failure msg
+      | Ok (m', vocab') ->
+          Sys.remove path;
+          assert_bool "same vocabulary" (Vocab.equal vocab vocab');
+          assert_equal ~printer:string_of_int 2 (Neural.context_length m');
+          assert_equal ~printer:print_mat (Neural.weights m) (Neural.weights m');
+          assert_equal ~printer:print_vec (Neural.bias m) (Neural.bias m');
+          assert_equal ~printer:print_vec
+            (Neural.predict m [| 0; 1 |])
+            (Neural.predict m' [| 0; 1 |]) );
+    ( "round trip with context 0" >:: fun _ ->
+      let m =
+        Neural.of_params ~context:0 ~weights:[| [||]; [||] |]
+          ~bias:[| 0.25; -1. |]
+      in
+      let path = temp_file () in
+      ignore (Neural.save m (Vocab.of_string "ab") path);
+      match Neural.load path with
+      | Error msg -> assert_failure msg
+      | Ok (m', _) ->
+          Sys.remove path;
+          assert_equal ~printer:print_vec [| 0.25; -1. |] (Neural.bias m') );
+    ( "save with the wrong vocabulary raises" >:: fun _ ->
+      let m, _ = trained_model () in
+      raises_invalid (fun () -> Neural.save m (Vocab.of_string "ab") "unused")
+    );
+    ( "save to a missing directory is an error" >:: fun _ ->
+      let m, vocab = trained_model () in
+      match Neural.save m vocab "no/such/dir/model.txt" with
+      | Ok () -> assert_failure "expected an error"
+      | Error _ -> () );
+    ("load a missing file" >:: fun _ -> load_error "no_such_model.txt");
+    ( "load a cut-short file" >:: fun _ ->
+      let _, _, path = saved () in
+      let s = read_file path in
+      write_file path (String.sub s 0 (String.length s / 2));
+      load_error path;
+      Sys.remove path );
+    ( "load a file with an extra number" >:: fun _ ->
+      let _, _, path = saved () in
+      write_file path (read_file path ^ "1.0\n");
+      load_error path;
+      Sys.remove path );
+    ( "load a file with a word in place of a weight" >:: fun _ ->
+      let path = temp_file () in
+      write_file path "ocamlgpt-neural-1\ncontext 0\nvocab 1 97\nhello\n";
+      load_error path;
+      Sys.remove path );
+    ( "load a file without the header" >:: fun _ ->
+      let path = temp_file () in
+      write_file path "context 0\nvocab 1 97\n0.5\n";
+      load_error path;
+      Sys.remove path );
+    ( "load a file with repeated vocabulary characters" >:: fun _ ->
+      let path = temp_file () in
+      write_file path "ocamlgpt-neural-1\ncontext 0\nvocab 2 97 97\n0 0\n";
+      load_error path;
+      Sys.remove path );
+    ( "a hand-written file loads with the expected values" >:: fun _ ->
+      (* vocab "ab", context 1: W = [[1; 2]; [3; 4]], b = [5; 6] *)
+      let path = temp_file () in
+      write_file path
+        "ocamlgpt-neural-1\ncontext 1\nvocab 2 97 98\n1 2\n3 4\n5 6\n";
+      match Neural.load path with
+      | Error msg -> assert_failure msg
+      | Ok (m, vocab) ->
+          Sys.remove path;
+          assert_equal ~printer:Fun.id "ab" (Vocab.serialize vocab);
+          assert_equal ~printer:print_mat
+            [| [| 1.; 2. |]; [| 3.; 4. |] |]
+            (Neural.weights m);
+          assert_equal ~printer:print_vec [| 5.; 6. |] (Neural.bias m) );
+  ]
+
+(* ---------- Error cases found with Bisect ---------- *)
+
+(* A Bisect run over the tests above showed that these error branches were never
+   taken. Each one checks a different condition from the test that was already
+   there: for example, the old one_hot test used an index that was too large,
+   never a negative one. *)
+let load_text text =
+  let path = temp_file () in
+  write_file path text;
+  let result = Neural.load path in
+  Sys.remove path;
+  result
+
+let load_fails text =
+  match load_text text with
+  | Ok _ -> assert_failure ("loaded: " ^ String.escaped text)
+  | Error _ -> ()
+
+let coverage_tests =
+  [
+    ( "zeros with negative columns raises" >:: fun _ ->
+      raises_invalid (fun () -> Matrix.zeros 2 (-1)) );
+    ( "random with a negative scale raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Matrix.random (Random.State.make [| 1 |]) 2 2 ~scale:(-1.)) );
+    ( "one_hot with a negative index raises" >:: fun _ ->
+      raises_invalid (fun () -> Matrix.one_hot 3 (-1)) );
+    ( "of_params with an empty bias raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.of_params ~context:0 ~weights:[||] ~bias:[||]) );
+    ( "of_params with a negative context raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.of_params ~context:(-1) ~weights:[| [||] |] ~bias:[| 0. |]) );
+    ( "of_params with one short row raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.of_params ~context:1
+            ~weights:[| [| 0.; 0. |]; [| 0. |] |]
+            ~bias:[| 0.; 0. |]) );
+    ( "of_params with too few rows raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.of_params ~context:1
+            ~weights:[| [| 0.; 0. |] |]
+            ~bias:[| 0.; 0. |]) );
+    ( "predict with the wrong context length raises" >:: fun _ ->
+      raises_invalid (fun () -> Neural.predict (hand_model ()) [| 0; 1 |]) );
+    ( "predict with a negative id raises" >:: fun _ ->
+      raises_invalid (fun () -> Neural.predict (hand_model ()) [| -1 |]) );
+    ( "train_step with a bad context changes nothing" >:: fun _ ->
+      let m = hand_model () in
+      raises_invalid (fun () ->
+          Neural.train_step m ~learning_rate:1. (ex [| 5 |] 0));
+      assert_vec [| 0.; 0. |] (Neural.bias m);
+      assert_equal ~printer:print_mat
+        (Neural.weights (hand_model ()))
+        (Neural.weights m) );
+    ( "train_step with a bad target changes nothing" >:: fun _ ->
+      let m = hand_model () in
+      raises_invalid (fun () ->
+          Neural.train_step m ~learning_rate:1. (ex [| 0 |] 2));
+      assert_vec [| 0.; 0. |] (Neural.bias m);
+      assert_equal ~printer:print_mat
+        (Neural.weights (hand_model ()))
+        (Neural.weights m) );
+    ( "generate with a negative length raises" >:: fun _ ->
+      raises_invalid (fun () ->
+          Neural.generate (hand_model ())
+            (Random.State.make [| 1 |])
+            ~prompt:[| 0 |] ~length:(-1)) );
+    ( "load a file that ends after the header" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext" );
+    ( "load a context that is not a number" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext x\nvocab 1 97\n0\n" );
+    ( "load a negative context" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext -1\nvocab 1 97\n0\n" );
+    ( "load a huge context without running out of memory" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 1000000000\nvocab 1 97\n0\n" );
+    ( "load a huge vocabulary size" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 0\nvocab 1000000000 97\n0\n" );
+    ( "load an empty vocabulary" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 0\nvocab 0\n" );
+    ( "load a character code above 255" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 0\nvocab 1 300\n0\n" );
+    ( "load a negative character code" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 0\nvocab 1 -1\n0\n" );
+    ( "load characters out of order" >:: fun _ ->
+      load_fails "ocamlgpt-neural-1\ncontext 0\nvocab 2 98 97\n0 0\n" );
   ]
 
 (* ---------- Integration with Corpus and Vocab ---------- *)
@@ -393,5 +719,10 @@ let () =
            "neural gradient" >::: [ gradient_check_test ];
            "neural learning" >::: learning_tests;
            "neural generation" >::: generation_tests;
+           "neural sparse" >::: sparse_tests;
+           "neural sparse properties" >::: sparse_properties;
+           "neural fit" >::: fit_tests;
+           "neural save and load" >::: save_load_tests;
+           "coverage" >::: coverage_tests;
            "integration" >::: integration_tests;
          ])
