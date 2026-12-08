@@ -75,11 +75,11 @@ dune test
 prints a line of dots and a summary for each, all ending in `OK`:
 
 ```
-Ran: 17 tests in: ... seconds.      (test_cli: the ocamlgpt program end to end)
+Ran: 40 tests in: ... seconds.      (test_cli: the ocamlgpt program end to end)
 OK
-Ran: 37 tests in: ... seconds.      (test_ngram: the n-gram model)
+Ran: 47 tests in: ... seconds.      (test_ngram: the n-gram model)
 OK
-Ran: 52 tests in: ... seconds.      (test_neural: matrices and the neural model)
+Ran: 94 tests in: ... seconds.      (test_neural: matrices and the neural model)
 OK
 Ran: 116 tests in: ... seconds.     (test_ocamlgpt: text processing)
 OK
@@ -130,6 +130,47 @@ Alice could see how the Dodo
 said, just sugar my hair."
 ```
 
+**Train the neural model.** `-model neural` trains a one-layer neural
+network instead of counting. It prints the average loss after each pass over
+the text (`-epochs`, default 10), which should go down every time, then the
+generated text:
+
+```bash
+dune exec ocamlgpt -- data/sample.txt -model neural -k 3 -n 120 -prompt "the"
+```
+
+The output starts with:
+
+```
+neural model: context 3, vocabulary 29, seed 3110
+epoch 1: average loss 2.4501
+epoch 2: average loss 2.0639
+...
+epoch 10: average loss 0.9858
+```
+
+On the whole book, use a smaller learning rate and save the trained model
+(this takes a few seconds):
+
+```bash
+dune exec ocamlgpt -- data/alice.txt -model neural -k 3 -epochs 5 -lr 0.05 -prompt "Alice" -save alice.model
+```
+
+The loss goes from about 2.21 to 2.13. The saved model can then generate
+without training again. With the same prompt and seed it prints the same
+text as the run that saved it:
+
+```bash
+dune exec ocamlgpt -- -model neural -load alice.model -prompt "Alice"
+```
+
+**Type your own prompts.** The model trains once, then continues each prompt
+you type. Press Ctrl-D to quit:
+
+```bash
+dune exec ocamlgpt -- data/alice.txt -k 5 -interactive
+```
+
 **See an error message.** Bad input gives a one-line error and exit code 1,
 not a crash:
 
@@ -153,11 +194,20 @@ column 1. A few kilobytes of text is the minimum for interesting output.
 
 ## 6. Other checks (optional)
 
-The neural-model benchmark trains the one-layer neural model on the sample
-text and prints its loss and some generated text:
+The neural-model benchmark (about 15 seconds) times matrix multiplication,
+then trains the neural model on 90% of `data/alice.txt` with context lengths
+1 to 4 and prints a table comparing the validation loss and accuracy of the
+neural and n-gram models (see `docs/NEURAL_MODEL.md`):
 
 ```bash
 dune exec bench/neural_bench.exe
+```
+
+The n-gram evaluation prints the n-gram model's validation loss for each
+context length and choice of interpolation weights:
+
+```bash
+dune exec bench/ngram_eval.exe
 ```
 
 Test coverage (needs `bisect_ppx` from step 3) writes an HTML report to

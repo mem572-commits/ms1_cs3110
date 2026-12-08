@@ -158,6 +158,8 @@ open them as `"fixtures/<name>"`. The data files are opened as
 | `hello.txt` | `hello\n` |
 | `abc.txt` | `abcabcabd` (no trailing newline; good for checking n-gram counts by hand) |
 | `empty.txt` | empty |
+| `forced.txt` | `abcabcabc` (no trailing newline; with context 2, every next character is forced) |
+| `prompts.txt` | Five prompts, one per line, for testing interactive mode |
 | `crlf.txt` | Windows and old-Mac line endings |
 | `bom.txt` | `hi` with a UTF-8 byte-order mark |
 | `smart.txt` | Byte-order mark, curly quotes, an em dash, `é` and a Windows line ending; loads as `"Hi"--it's cafe\n` |
